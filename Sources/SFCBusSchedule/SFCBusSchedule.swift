@@ -17,16 +17,17 @@ public struct SFCBusScheduleAPI {
     private static let baseURL = "https://sugijotaro.github.io/sfc-bus-schedule/data/v1"
     private static let cacheKeyPrefix = "sfc_bus_schedule_cache_"
 
-    private static func cacheFileURL(direction: BusDirection, type: BusScheduleType) -> URL? {
+    private static func cacheFileURL(direction: BusDirection, type: BusScheduleType, station: BusStation) -> URL? {
         guard let cacheDirectory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
             return nil
         }
-        let fileName = "\(cacheKeyPrefix)\(direction.rawValue)_\(type.pathComponent).json"
+        let stationPart = station == .shonandai ? "" : "\(station.rawValue)_"
+        let fileName = "\(cacheKeyPrefix)\(stationPart)\(direction.rawValue)_\(type.pathComponent).json"
         return cacheDirectory.appendingPathComponent(fileName)
     }
 
-    private static func saveToCache(_ response: BusScheduleResponse, direction: BusDirection, type: BusScheduleType) {
-        guard let fileURL = cacheFileURL(direction: direction, type: type) else { return }
+    private static func saveToCache(_ response: BusScheduleResponse, direction: BusDirection, type: BusScheduleType, station: BusStation) {
+        guard let fileURL = cacheFileURL(direction: direction, type: type, station: station) else { return }
 
         log("🚌 キャッシュを保存します... Path: \(fileURL.lastPathComponent)")
 
@@ -43,8 +44,8 @@ public struct SFCBusScheduleAPI {
         }
     }
 
-    private static func loadFromCache(direction: BusDirection, type: BusScheduleType) -> BusScheduleResponse? {
-        guard let fileURL = cacheFileURL(direction: direction, type: type) else {
+    private static func loadFromCache(direction: BusDirection, type: BusScheduleType, station: BusStation) -> BusScheduleResponse? {
+        guard let fileURL = cacheFileURL(direction: direction, type: type, station: station) else {
             log("⚠️ キャッシュファイルのURLが取得できませんでした。")
             return nil
         }
@@ -64,14 +65,15 @@ public struct SFCBusScheduleAPI {
         return nil
     }
 
-    public static func makeURL(direction: BusDirection, type: BusScheduleType) -> URL? {
+    public static func makeURL(direction: BusDirection, type: BusScheduleType, station: BusStation = .shonandai) -> URL? {
         switch type {
         case .special(let specialType):
+            guard station == .shonandai else { return nil }
             // specialの場合: /special/{type}/{direction}.json
             return URL(string: "\(baseURL)/special/\(specialType)/\(direction.rawValue).json")
         case .regular:
-            // regularの場合: /flat/{direction}_{type}.json
-            return URL(string: "\(baseURL)/flat/\(direction.rawValue)_\(type.pathComponent).json")
+            let stationPath = station == .shonandai ? "" : "\(station.rawValue)/"
+            return URL(string: "\(baseURL)/\(stationPath)flat/\(direction.rawValue)_\(type.pathComponent).json")
         }
     }
 
@@ -108,11 +110,12 @@ public struct SFCBusScheduleAPI {
     public static func scheduleStream(
         for date: Date,
         direction: BusDirection,
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        station: BusStation = .shonandai
     ) -> AsyncThrowingStream<BusScheduleResponse, Error> {
         return AsyncThrowingStream { continuation in
             Task {
-                log("🚌 時刻表データストリーム処理を開始します。Direction: \(direction.rawValue)")
+                log("🚌 時刻表データストリーム処理を開始します。Station: \(station.rawValue), Direction: \(direction.rawValue)")
 
                 // --- 高速化のための修正 ---
                 // 1. まず考えられるキャッシュを先に探し、あれば即座に表示する
@@ -127,7 +130,7 @@ public struct SFCBusScheduleAPI {
 
                 var yieldedInitialCache = false
                 for day in sortedPotentialDays {
-                    if let cachedResponse = loadFromCache(direction: direction, type: .regular(day)) {
+                    if let cachedResponse = loadFromCache(direction: direction, type: .regular(day), station: station) {
                         continuation.yield(cachedResponse)
                         yieldedInitialCache = true
                         log("✅ 仮のキャッシュデータを表示しました: \(day)")
@@ -136,7 +139,7 @@ public struct SFCBusScheduleAPI {
                 }
 
                 // 2. その後、ネットワークで正確なダイヤ情報を確認する
-                let allSpecialSchedules = try? await fetchSpecialSchedules()
+                let allSpecialSchedules = station == .shonandai ? (try? await fetchSpecialSchedules()) : nil
                 let dateFormatter = DateFormatter()
                 dateFormatter.dateFormat = "yyyy-MM-dd"
                 let dateString = dateFormatter.string(from: date)
@@ -161,7 +164,7 @@ public struct SFCBusScheduleAPI {
 
                 // キャッシュがまだ一つも表示されていない場合のみ、改めてキャッシュを探す
                 if !yieldedInitialCache {
-                    if let cachedResponse = loadFromCache(direction: direction, type: scheduleType) {
+                    if let cachedResponse = loadFromCache(direction: direction, type: scheduleType, station: station) {
                         continuation.yield(cachedResponse)
                     } else {
                         log("ℹ️ 表示できるキャッシュがないため、ネットワーク取得を待ちます。")
@@ -169,7 +172,7 @@ public struct SFCBusScheduleAPI {
                 }
 
                 do {
-                    guard let url = makeURL(direction: direction, type: scheduleType) else {
+                    guard let url = makeURL(direction: direction, type: scheduleType, station: station) else {
                         throw BusScheduleError.invalidURL
                     }
 
@@ -181,7 +184,7 @@ public struct SFCBusScheduleAPI {
 
                     // liveResponseのsourceをcacheに変更して保存する
                     liveResponse.source = .cache
-                    saveToCache(liveResponse, direction: direction, type: scheduleType)
+                    saveToCache(liveResponse, direction: direction, type: scheduleType, station: station)
 
                     continuation.finish()
                     log("✅ ストリーム処理が正常に完了しました。")
@@ -194,22 +197,51 @@ public struct SFCBusScheduleAPI {
         }
     }
 
+    /// `scheduleStream` を最後まで読み、最も新しい時刻表を返す
+    ///
+    /// ウィジェットのように一度だけ結果が欲しい場面向け。ネットワーク取得に失敗しても、
+    /// それまでにキャッシュを受け取っていればそのキャッシュ（`source == .cache`）を返す。
+    /// キャッシュもない場合はエラーを投げる。
+    public static func latestSchedule(
+        for date: Date = Date(),
+        direction: BusDirection,
+        calendar: Calendar = .current,
+        station: BusStation = .shonandai
+    ) async throws -> BusScheduleResponse {
+        var latestResponse: BusScheduleResponse?
+        do {
+            for try await response in scheduleStream(for: date, direction: direction, calendar: calendar, station: station) {
+                latestResponse = response
+            }
+        } catch {
+            if let latestResponse {
+                return latestResponse
+            }
+            throw error
+        }
+        guard let latestResponse else {
+            throw BusScheduleError.noScheduleForDate
+        }
+        return latestResponse
+    }
+
     private static func fetchAndPackageSchedule(
         direction: BusDirection,
         type: BusScheduleType,
-        specialInfo: SpecialScheduleInfo?
+        specialInfo: SpecialScheduleInfo?,
+        station: BusStation
     ) async throws -> BusScheduleResponse {
-        guard let url = makeURL(direction: direction, type: type) else {
+        guard let url = makeURL(direction: direction, type: type, station: station) else {
             throw BusScheduleError.invalidURL
         }
 
         do {
             let schedules: [BusSchedule] = try await fetchData(from: url)
             let response = BusScheduleResponse(schedules: schedules, source: .live, specialInfo: specialInfo)
-            saveToCache(response, direction: direction, type: type)
+            saveToCache(response, direction: direction, type: type, station: station)
             return response
         } catch {
-            if let cachedResponse = loadFromCache(direction: direction, type: type) {
+            if let cachedResponse = loadFromCache(direction: direction, type: type, station: station) {
                 return cachedResponse
             }
             throw error
@@ -220,9 +252,10 @@ public struct SFCBusScheduleAPI {
     public static func fetchSchedule(
         for date: Date,
         direction: BusDirection,
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        station: BusStation = .shonandai
     ) async throws -> BusScheduleResponse {
-        for try await response in scheduleStream(for: date, direction: direction, calendar: calendar) {
+        for try await response in scheduleStream(for: date, direction: direction, calendar: calendar, station: station) {
             return response
         }
         throw BusScheduleError.noScheduleForDate
@@ -231,8 +264,9 @@ public struct SFCBusScheduleAPI {
     @available(*, deprecated, message: "Use fetchSchedule(for:direction:) instead for automatic special schedule handling.")
     public static func fetchSchedule(
         direction: BusDirection,
-        day: ScheduleDay
+        day: ScheduleDay,
+        station: BusStation = .shonandai
     ) async throws -> BusScheduleResponse {
-        return try await fetchAndPackageSchedule(direction: direction, type: .regular(day), specialInfo: nil)
+        return try await fetchAndPackageSchedule(direction: direction, type: .regular(day), specialInfo: nil, station: station)
     }
 }

@@ -122,6 +122,10 @@ final class SFCBusScheduleTests {
     @Test func testMakeURL() {
         let regularURL = SFCBusScheduleAPI.makeURL(direction: .fromSFC, type: .regular(.weekday))
         #expect(regularURL?.absoluteString == "https://sugijotaro.github.io/sfc-bus-schedule/data/v1/flat/from_sfc_weekday.json")
+
+        let tsujidoURL = SFCBusScheduleAPI.makeURL(direction: .toSFC, type: .regular(.weekday), station: .tsujido)
+        #expect(tsujidoURL?.absoluteString == "https://sugijotaro.github.io/sfc-bus-schedule/data/v1/tsujido/flat/to_sfc_weekday.json")
+        #expect(SFCBusScheduleAPI.makeURL(direction: .toSFC, type: .special("special_20250705"), station: .tsujido) == nil)
         
         let specialURL = SFCBusScheduleAPI.makeURL(direction: .toSFC, type: .special("special_20250705"))
         #expect(specialURL?.absoluteString == "https://sugijotaro.github.io/sfc-bus-schedule/data/v1/special/special_20250705/to_sfc.json")
@@ -129,7 +133,71 @@ final class SFCBusScheduleTests {
         let metaURL = SFCBusScheduleAPI.makeSpecialSchedulesURL()
         #expect(metaURL?.absoluteString == "https://sugijotaro.github.io/sfc-bus-schedule/data/v1/special_schedules.json")
     }
+
+    @Test func testDecodeTsujidoRoute() throws {
+        let json = String(decoding: mockBusScheduleJSON, as: UTF8.self)
+            .replacingOccurrences(of: "sho25", with: "tsuji35")
+        let schedules = try JSONDecoder().decode([BusSchedule].self, from: Data(json.utf8))
+        #expect(schedules[0].routeCode == .tsuji35)
+    }
     
+    @Test func testCaseIterable() {
+        #expect(BusDirection.allCases == [.fromSFC, .toSFC])
+        #expect(BusStation.allCases == [.shonandai, .tsujido])
+    }
+
+    @Test func testRouteStation() {
+        #expect(RouteCode.sho25.station == .shonandai)
+        #expect(RouteCode.sho19.station == .shonandai)
+        #expect(RouteCode.tsuji34.station == .tsujido)
+        #expect(RouteCode.tsuji35.station == .tsujido)
+        #expect(RouteCode.unknown.station == nil)
+        #expect(BusSchedule.sample.station == .shonandai)
+        #expect(BusSchedule.tsujidoSample.station == .tsujido)
+    }
+
+    @Test func testSFCBoardingStop() throws {
+        // SFC行きは構内の乗り場を持たない
+        #expect(BusSchedule.sample.sfcBoardingStop == nil)
+        #expect(BusSchedule.tsujidoSample.sfcBoardingStop == .campus)
+
+        let json = String(decoding: mockBusScheduleJSON, as: UTF8.self)
+            .replacingOccurrences(of: "\"to_sfc\"", with: "\"from_sfc\"")
+            .replacingOccurrences(of: "\"origin\": \"湘南台駅西口\"", with: "\"origin\": \"慶応大学\"")
+        let schedule = try JSONDecoder().decode([BusSchedule].self, from: Data(json.utf8))[0]
+        #expect(schedule.sfcBoardingStop == .rotary)
+    }
+
+    @Test func testIsDirect() throws {
+        #expect(BusSchedule.sample.isDirect == false)
+
+        let json = String(decoding: mockBusScheduleJSON, as: UTF8.self)
+            .replacingOccurrences(of: "ツインライナー急行・南大山", with: "直行")
+        let schedule = try JSONDecoder().decode([BusSchedule].self, from: Data(json.utf8))[0]
+        #expect(schedule.isDirect)
+    }
+
+    @Test func testSortedAndUpcoming() throws {
+        let schedules = try [(9, 30), (7, 5), (8, 0), (7, 50)].map { time, minute in
+            let json = String(decoding: mockBusScheduleJSON, as: UTF8.self)
+                .replacingOccurrences(of: "\"time\": 7,\n    \"minute\": 10", with: "\"time\": \(time),\n    \"minute\": \(minute)")
+                .replacingOccurrences(of: "\"id\": \"sho250710\"", with: "\"id\": \"\(time)-\(minute)\"")
+            return try JSONDecoder().decode([BusSchedule].self, from: Data(json.utf8))[0]
+        }
+        #expect(schedules.map(\.id) == ["9-30", "7-5", "8-0", "7-50"])
+        #expect(schedules.sortedByDeparture().map(\.id) == ["7-5", "7-50", "8-0", "9-30"])
+
+        var components = DateComponents()
+        components.year = 2025
+        components.month = 7
+        components.day = 5
+        components.hour = 7
+        components.minute = 50
+        let now = Calendar.current.date(from: components)!
+        // ちょうど出発時刻の便は含めない
+        #expect(schedules.upcoming(after: now).map(\.id) == ["8-0", "9-30"])
+    }
+
     @Test func testBusScheduleResponse() {
         let schedules = try? JSONDecoder().decode([BusSchedule].self, from: mockBusScheduleJSON)
         #expect(schedules != nil)
