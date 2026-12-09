@@ -5,6 +5,7 @@ SFCBusScheduleは、慶應義塾大学湘南藤沢キャンパス（SFC）のバ
 ## 機能
 
 - バス時刻表の取得（行き／帰り、平日／土曜日／日曜日）
+- 湘南台駅・辻堂駅発着の時刻表に対応
 - 臨時ダイヤの自動判定と取得
 - Codableに準拠したデータモデル
 - 非同期データ取得（async/await）
@@ -23,7 +24,7 @@ SFCBusScheduleは、慶應義塾大学湘南藤沢キャンパス（SFC）のバ
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/sugijotaro/SFCBusSchedule.git", from: "1.0.0")
+    .package(url: "https://github.com/sugijotaro/SFCBusSchedule.git", from: "1.1.0")
 ]
 ```
 
@@ -85,6 +86,33 @@ func displaySchedule(_ response: BusScheduleResponse) {
 
 ```
 
+### 辻堂駅発着の時刻表を取得
+
+`station: .tsujido` を指定すると、辻34・辻35の時刻表を取得します。省略時は従来どおり湘南台駅発着です。辻堂駅発着には臨時ダイヤのデータがないため、日付指定でも通常ダイヤを取得します。
+
+```swift
+let stream = SFCBusScheduleAPI.scheduleStream(
+    for: Date(),
+    direction: .toSFC,
+    station: .tsujido
+)
+
+for try await response in stream {
+    print(response.schedules)
+}
+```
+
+### 最新の時刻表を一度だけ取得
+ウィジェットのように結果が一度だけ欲しい場合は `latestSchedule` を使います。ストリームを最後まで読み、最も新しいレスポンスを返します。ネットワーク取得に失敗しても、キャッシュを受け取っていればそれを返します。
+
+```swift
+let response = try await SFCBusScheduleAPI.latestSchedule(
+    direction: .fromSFC,
+    station: .tsujido
+)
+let nextBus = response.schedules.upcoming().first
+```
+
 ### 臨時ダイヤの情報を取得
 利用可能な臨時ダイヤのリストを取得できます。
 
@@ -118,3 +146,27 @@ if let departureDate = schedule.departureDate(basedOn: targetDate) {
     print("このバスは \(departureDate) に出発します")
 }
 ```
+
+#### 次の便を絞り込む
+
+```swift
+// 出発時刻の早い順に並べ替え
+let sorted = response.schedules.sortedByDeparture()
+
+// 指定時刻（省略時は現在時刻）より後に出発する便
+let upcoming = response.schedules.upcoming(after: Date())
+```
+
+#### 便の属性
+
+```swift
+schedule.station          // この便が結ぶ駅（.shonandai / .tsujido）
+schedule.sfcBoardingStop  // SFC発の便の乗り場（.rotary = 慶応大学 / .campus = 慶応大学本館前）
+schedule.isDirect         // 直行便か
+```
+
+`BusDirection` と `BusStation` は `CaseIterable` に準拠しています。
+
+#### サンプルデータ
+
+SwiftUIのプレビューやテスト用に `BusSchedule.sample`（湘25）と `BusSchedule.tsujidoSample`（辻34）を用意しています。

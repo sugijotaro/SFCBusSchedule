@@ -1,8 +1,14 @@
 import Foundation
 
-public enum BusDirection: String, Codable, Sendable {
+public enum BusDirection: String, Codable, Sendable, CaseIterable {
     case fromSFC = "from_sfc"
     case toSFC = "to_sfc"
+}
+
+/// SFCと結ぶ駅
+public enum BusStation: String, Codable, Sendable, CaseIterable {
+    case shonandai
+    case tsujido
 }
 
 public enum ScheduleDay: String, Codable, Sendable {
@@ -75,6 +81,8 @@ public enum RouteCode: String, Codable, Sendable {
     case sho24 = "sho24"
     case sho25 = "sho25"
     case sho28 = "sho28"
+    case tsuji34
+    case tsuji35
     case unknown
 
     public init(from decoder: Decoder) throws {
@@ -241,7 +249,8 @@ public struct BusScheduleResponse: Codable, Sendable {
 }
 
 extension BusSchedule {
-    public func departureDate(basedOn referenceDate: Date) -> Date? {
+    /// `referenceDate` と同じ日付での出発日時
+    public func departureDate(basedOn referenceDate: Date = Date()) -> Date? {
         let calendar = Calendar.current
         var components = calendar.dateComponents([.year, .month, .day], from: referenceDate)
         components.hour = self.time
